@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>WorkTime - System</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <script src="/js/translations.js"></script>
+    <style>
+        body { --theme-accent: #1a0c77; --theme-success: #28a745; background: #f4f7fe; font-family: 'Inter', sans-serif; display: flex; height: 100vh; margin: 0; }
+        .sidebar { width: 260px; background: var(--theme-accent); color: white; padding: 30px; position: fixed; height: 100vh; z-index: 100; }
+        .main-content { margin-left: 260px; flex: 1; padding: 40px; overflow-y: auto; }
+        .card-custom { background: white; border-radius: 20px; padding: 25px; box-shadow: 0 5px 15px rgba(0,0,0,0.05); margin-bottom: 25px; border: none; }
+        .tracker { display: flex; justify-content: space-between; margin: 30px 0; position: relative; }
+        .tracker::before { content: ''; position: absolute; top: 11px; left: 10%; right: 10%; height: 2px; background: #eee; z-index: 1; }
+        .t-step { z-index: 2; text-align: center; width: 25%; opacity: 0.3; }
+        .t-step.done { opacity: 1; }
+        .t-step.active { opacity: 1; font-weight: bold; color: var(--theme-accent); }
+        .t-dot { width: 20px; height: 20px; background: white; border: 3px solid #eee; border-radius: 50%; margin: 0 auto 5px; }
+        .t-step.active .t-dot { border-color: var(--theme-accent); background: var(--theme-accent); }
+        .t-step.done .t-dot { background: var(--theme-success); border-color: var(--theme-success); }
+        .t-label { font-size: 10px; text-transform: uppercase; color: #666; }
+        .t-worker { font-size: 10px; color: var(--theme-accent); font-weight: 600; }
+        .btn-primary { background-color: var(--theme-accent) !important; border-color: var(--theme-accent) !important; }
+    </style>
+</head>
+<body>
+
+<div class="sidebar">
+    <h3 class="mb-4">WorkTime</h3>
+    <div id="u-name" class="fw-bold">...</div>
+    <div id="u-role" class="small opacity-50 mb-3">...</div>
+    <select id="lang-select" class="form-select form-select-sm bg-dark text-white border-0 mb-4">
+        <option value="ru">Русский</option><option value="en">English</option><option value="kk">Қазақша</option><option value="zh">中文</option>
+    </select>
+    <nav class="nav flex-column gap-2">
+        <a class="nav-link text-white active" href="/index.html" data-i18n="tasks">📋 Задачи</a>
+        <a class="nav-link text-white-50" href="/report.html" data-i18n="reports">📊 Отчеты</a>
+        <button id="admin-del-btn" class="btn btn-outline-danger btn-sm mt-3" style="display:none;" onclick="openDelModal()" data-i18n="delete_project">🗑 Удалить проект</button>
+        <a class="nav-link text-white-50 mt-5" onclick="logout()" data-i18n="exit">🚪 Выход</a>
+    </nav>
+</div>
+
+<div class="main-content">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2 id="page-title" data-i18n="my_tasks">Мои задачи</h2>
+        <button id="action-btn" class="btn btn-primary px-4 py-2"></button>
+    </div>
+    <div id="container"></div>
+</div>
+
+<div class="modal fade" id="delModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content" style="border-radius:20px;"><div class="modal-header border-0"><h5 data-i18n="delete_project">Удалить проект</h5></div><div class="modal-body"><select id="del-select" class="form-select"></select></div><div class="modal-footer border-0"><button class="btn btn-danger w-100" onclick="confirmDelete()" data-i18n="delete_project">Удалить</button></div></div></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+    const user = JSON.parse(localStorage.getItem('user'));
+    if (!user) window.location.href = '/login.html';
+
+    const delModalObj = new bootstrap.Modal(document.getElementById('delModal'));
+
+    function applyLanguage(lang) {
+        localStorage.setItem('app_lang', lang);
+        document.querySelectorAll('[data-i18n]').forEach(el => {
+            const key = el.getAttribute('data-i18n');
+            if (translations[lang][key]) el.innerText = translations[lang][key];
+        });
+        loadData();
+    }
+
+    document.getElementById('lang-select').addEventListener('change', (e) => applyLanguage(e.target.value));
+    document.getElementById('u-name').innerText = user.full_name;
+    document.getElementById('u-role').innerText = user.role === 'admin' ? 'Админ' : 'Исполнитель';
+
+    const btn = document.getElementById('action-btn');
+    if (user.role === 'admin') {
+        btn.innerText = "+ Создать проект"; btn.onclick = () => window.location.href = '/create-project.html';
+        document.getElementById('admin-del-btn').style.display = 'block';
+    } else {
+        btn.innerText = "+ Добавить часы"; btn.onclick = () => window.location.href = '/add-time.html';
+    }
+
+    async function loadData() {
+        const lang = localStorage.getItem('app_lang') || 'ru';
+        const resP = await fetch('/api/projects');
+        const projects = await resP.json();
+        const resT = await fetch('/api/tasks/all');
+        const allTasks = await resT.json();
+
+        const container = document.getElementById('container');
+        const stageOrder = ['Проектировщик', 'Дизайнер', 'Разработчик', 'Тестировщик'];
+        const stageKeys = ['planner', 'designer', 'developer', 'tester'];
+
+        container.innerHTML = projects.map(p => {
+            const curIdx = stageOrder.indexOf(p.current_stage);
+            const myTask = allTasks.find(t => t.project_id === p.id && t.assigned_to === user.id);
+            const isFrozen = p.status === 'Заморожен';
+            const isMyTurn = myTask && (myTask.category === p.current_stage);
+
+            return `
+                <div class="card-custom ${isFrozen ? 'opacity-75' : ''}">
+                    <div class="d-flex justify-content-between">
+                        <h4>${p.name} ${isFrozen ? '❄️' : ''}</h4>
+                        <span class="badge ${p.status === 'Завершен' ? 'bg-success' : (isFrozen ? 'bg-secondary' : 'bg-primary')}">${p.status}</span>
+                    </div>
+                    <div class="tracker">
+                        ${stageKeys.map((s_key, idx) => {
+                            const worker = allTasks.find(t => t.project_id === p.id && t.category === stageOrder[idx])?.users?.full_name || '—';
+                            return `<div class="t-step ${idx < curIdx ? 'done' : (idx === curIdx ? 'active' : '')}">
+                                <div class="t-label">${translations[lang][s_key]}</div><div class="t-dot"></div><div class="t-worker">${worker}</div>
+                            </div>`;
+                        }).join('')}
+                    </div>
+                    <div class="d-flex gap-2">
+                        ${isMyTurn && !isFrozen ? `<button class="btn btn-success btn-sm" onclick="moveNext(${p.id}, '${p.current_stage}')">${translations[lang]['step_ready']}</button>` : 
+                        (isFrozen && isMyTurn ? `<button class="btn btn-secondary btn-sm" disabled>${translations[lang]['frozen_msg']}</button>` : '')}
+                        
+                        ${user.role === 'admin' ? `<button class="btn btn-sm ${isFrozen ? 'btn-warning' : 'btn-outline-warning'}" onclick="toggleFreeze(${p.id}, '${p.status}')">${isFrozen ? translations[lang]['unfreeze'] : translations[lang]['freeze']}</button>` : ''}
+                        
+                        ${user.role !== 'admin' ? `<button class="btn btn-outline-primary btn-sm" onclick="location.href='/add-time.html'">${translations[lang]['add_hours']}</button>` : ''}
+                    </div>
+                </div>`;
+        }).join('');
+    }
+
+    async function toggleFreeze(id, currentStatus) {
+        const newStatus = currentStatus === 'Заморожен' ? 'В работе' : 'Заморожен';
+        await fetch(`/api/projects/status/${id}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ status: newStatus }) });
+        loadData();
+    }
+
+    async function moveNext(id, stage) {
+        await fetch(`/api/projects/next-stage/${id}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ current_stage: stage }) });
+        loadData();
+    }
+
+    async function openDelModal() {
+        const res = await fetch('/api/projects'); const projs = await res.json();
+        document.getElementById('del-select').innerHTML = projs.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+        delModalObj.show();
+    }
+
+    async function confirmDelete() {
+        const id = document.getElementById('del-select').value;
+        await fetch(`/api/projects/${id}`, { method: 'DELETE' }); delModalObj.hide(); loadData();
+    }
+
+    function logout() { localStorage.clear(); window.location.href = '/login.html'; }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const savedLang = localStorage.getItem('app_lang') || 'ru';
+        document.getElementById('lang-select').value = savedLang;
+        applyLanguage(savedLang);
+    });
+</script>
+</body>
+</html>

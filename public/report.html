@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>WorkTime - Отчет и Гант</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    
+    <!-- Подключаем стабильные версии библиотек -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+    <script src="/js/translations.js"></script>
+
+    <style>
+        body { --theme-accent: #1a0c77; background: #f4f7fe; font-family: 'Inter', sans-serif; display: flex; min-height: 100vh; margin: 0; }
+        .sidebar { width: 260px; background: var(--theme-accent); color: white; padding: 30px; position: fixed; height: 100vh; z-index: 1000; }
+        .main-content { margin-left: 260px; flex: 1; padding: 40px; }
+        .report-card { background: white; border-radius: 20px; padding: 30px; box-shadow: 0 10px 30px rgba(0,0,0,0.05); border: none; margin-bottom: 30px; }
+        .stat-box { background: #f8faff; border-radius: 15px; padding: 20px; text-align: center; border: 1px solid #eef2ff; height: 100%; }
+        .stat-value { font-size: 28px; font-weight: 800; color: var(--theme-accent); }
+        .role-badge { font-size: 11px; padding: 4px 10px; border-radius: 6px; background: #eef2ff; color: var(--theme-accent); font-weight: bold; }
+        .nav-link { color: rgba(255,255,255,0.7); padding: 12px; border-radius: 10px; text-decoration: none; display: block; }
+        .nav-link.active { background: rgba(255,255,255,0.2); color: white; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="sidebar">
+    <h3>WorkTime</h3>
+    <select id="lang-select" class="form-select form-select-sm bg-dark text-white border-0 mb-4 mt-3">
+        <option value="ru">Русский</option><option value="en">English</option><option value="kk">Қазақша</option><option value="zh">中文</option>
+    </select>
+    <nav class="nav flex-column gap-2">
+        <a class="nav-link text-white-50" href="/index.html" data-i18n="tasks">📋 Задачи</a>
+        <a class="nav-link active" href="/report.html" data-i18n="reports">📊 Отчеты</a>
+        <a class="nav-link text-white-50 mt-5" href="/login.html" data-i18n="exit">🚪 Выход</a>
+    </nav>
+</div>
+
+<div class="main-content">
+    <h2 class="mb-4" data-i18n="analytics_title">Отчетность по проекту</h2>
+
+    <div class="card p-4 border-0 shadow-sm mb-4" style="border-radius: 20px;">
+        <label class="fw-bold mb-2" data-i18n="select_project">Выберите проект для формирования диаграммы:</label>
+        <select id="project-selector" class="form-select" onchange="loadFullReport(this.value)">
+            <option value="">...</option>
+        </select>
+    </div>
+
+    <div id="report-view" style="display: none;">
+        <div class="report-card">
+            <h5 class="mb-4">Диаграмма Ганта (Ход выполнения этапов)</h5>
+            <div style="height: 300px;">
+                <canvas id="ganttChart"></canvas>
+            </div>
+        </div>
+
+        <div class="row g-4 mb-4">
+            <div class="col-md-6"><div class="stat-box">
+                <div class="text-secondary small" data-i18n="total_hours">ОБЩЕЕ ВРЕМЯ</div>
+                <div class="stat-value" id="total-hours-val">0</div>
+            </div></div>
+            <div class="col-md-6"><div class="stat-box">
+                <div class="text-secondary small" data-i18n="avg_hours">СРЕДНЕЕ НА ЧЕЛОВЕКА</div>
+                <div class="stat-value" id="avg-hours-val">0</div>
+            </div></div>
+        </div>
+
+        <div class="report-card">
+            <h5 class="mb-4" data-i18n="history">Детальный журнал работ:</h5>
+            <table class="table table-hover">
+                <thead>
+                    <tr><th data-i18n="date">Дата</th><th data-i18n="who">Кто</th><th data-i18n="stage">Этап</th><th data-i18n="hours_table">Часы</th><th data-i18n="comment_table">Что сделано</th></tr>
+                </thead>
+                <tbody id="logs-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="empty-msg" class="text-center py-5 text-secondary" style="display:none;" data-i18n="no_data">
+        Информации по этому проекту пока нет.
+    </div>
+</div>
+
+<script>
+    let myChartInstance = null;
+
+    async function init() {
+        const res = await fetch('/api/projects');
+        const projs = await res.json();
+        const sel = document.getElementById('project-selector');
+        projs.forEach(p => sel.innerHTML += `<option value="${p.id}">${p.name}</option>`);
+
+        // Язык
+        const savedLang = localStorage.getItem('app_lang') || 'ru';
+        document.getElementById('lang-select').value = savedLang;
+        applyLanguage(savedLang);
+        document.getElementById('lang-select').addEventListener('change', (e) => applyLanguage(e.target.value));
+    }
+
+    function applyLanguage(lang) {
+        localStorage.setItem('app_lang', lang);
+        document.querySelectorAll('[data-i18n]').forEach(el => {
+            const key = el.getAttribute('data-i18n');
+            if (translations[lang][key]) el.innerText = translations[lang][key];
+        });
+    }
+
+    async function loadFullReport(projectId) {
+        if (!projectId) {
+            document.getElementById('report-view').style.display = 'none';
+            return;
+        }
+
+        const res = await fetch(`/api/reports/project/${projectId}`);
+        const data = await res.json();
+
+        if (data.empty || !data.details || data.details.length === 0) {
+            document.getElementById('report-view').style.display = 'none';
+            document.getElementById('empty-msg').style.display = 'block';
+            return;
+        }
+
+        document.getElementById('report-view').style.display = 'block';
+        document.getElementById('empty-msg').style.display = 'none';
+
+        // 1. Цифры и таблица
+        document.getElementById('total-hours-val').innerText = data.totalHours + " h";
+        document.getElementById('avg-hours-val').innerText = data.averageHours + " h";
+        
+        document.getElementById('logs-body').innerHTML = data.details.map(log => `
+            <tr>
+                <td>${new Date(log.work_date).toLocaleDateString()}</td>
+                <td><b>${log.users.full_name}</b></td>
+                <td><span class="role-badge">${log.tasks.category}</span></td>
+                <td>${log.hours_spent}</td>
+                <td class="small text-muted italic">${log.comment || '—'}</td>
+            </tr>
+        `).join('');
+
+        // 2. СТРОИМ ДИАГРАММУ
+        buildGantt(data.details);
+    }
+
+    function buildGantt(logs) {
+        const stagesOrder = ['Проектировщик', 'Дизайнер', 'Разработчик', 'Тестировщик'];
+        
+        // Находим реальный диапазон дат для оси X
+        const allDates = logs.map(l => new Date(l.work_date).getTime());
+        const minTime = Math.min(...allDates);
+        const maxTime = Math.max(...allDates) + 86400000; // +1 день для видимости
+
+        const chartData = stagesOrder.map(stageName => {
+            const stageLogs = logs.filter(l => l.tasks.category === stageName);
+            if (stageLogs.length === 0) return null;
+
+            const dates = stageLogs.map(l => new Date(l.work_date).getTime());
+            return {
+                y: stageName,
+                x: [Math.min(...dates), Math.max(...dates) + 86400000] // Полоска от первого до последнего лога этапа
+            };
+        }).filter(d => d !== null);
+
+        const ctx = document.getElementById('ganttChart').getContext('2d');
+        if (myChartInstance) myChartInstance.destroy();
+
+        myChartInstance = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                datasets: [{
+                    label: 'Период работ',
+                    data: chartData,
+                    backgroundColor: '#f39c12',
+                    borderRadius: 10,
+                    barPercentage: 0.5
+                }]
+            },
+            options: {
+                indexAxis: 'y',
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    x: {
+                        type: 'time',
+                        time: { unit: 'day', displayFormats: { day: 'dd.MM' } },
+                        min: minTime - 86400000, // Отступ 1 день слева
+                        max: maxTime + 86400000, // Отступ 1 день справа
+                        title: { display: true, text: 'Календарь (Дата начала работ)' }
+                    }
+                },
+                plugins: {
+                    legend: { display: false }
+                }
+            }
+        });
+    }
+
+    init();
+</script>
+</body>
+</html>
